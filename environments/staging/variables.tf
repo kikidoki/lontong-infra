@@ -24,7 +24,14 @@ variable "github_app_repo" {
 }
 
 variable "alarm_email" {
-  type = string
+  type        = string
+  sensitive   = true
+  description = "Email for CloudWatch alarms. Not in git: secret.auto.tfvars locally, GitHub secret ALARM_EMAIL in CI."
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alarm_email))
+    error_message = "alarm_email must be a valid email address (secret.auto.tfvars locally, TF_VAR_alarm_email in CI)."
+  }
 }
 
 variable "tracking_base_url" {
@@ -74,5 +81,10 @@ variable "custom_domain_name" {
 
 variable "acm_certificate_arn" {
   type        = string
-  description = "ACM certificate for custom_domain_name (ap-southeast-1)"
+  description = "ACM certificate for custom_domain_name (ap-southeast-1). Not in git: secret.auto.tfvars locally, GitHub variable ACM_CERTIFICATE_ARN in CI."
+
+  validation {
+    condition     = can(regex("^arn:aws:acm:ap-southeast-1:[0-9]{12}:certificate/[0-9a-f-]{36}$", var.acm_certificate_arn))
+    error_message = "acm_certificate_arn must be an ACM certificate ARN in ap-southeast-1 (secret.auto.tfvars locally, TF_VAR_acm_certificate_arn in CI)."
+  }
 }

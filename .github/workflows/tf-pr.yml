@@ -32,7 +32,14 @@ jobs:
         with:
           role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}   # read-only role, assumable from pull requests only
           aws-region: ap-southeast-1
-      - working-directory: environments/${{ matrix.env }}
+      - name: init, validate, plan
+        working-directory: environments/${{ matrix.env }}
+        env:
+          # staging keeps these two values out of git; production still has its own values in terraform.tfvars.
+          # This job has NO `environment:` on purpose (its AWS role trusts `pull_request` only), so they are read
+          # from REPOSITORY-level secrets/variables here. Terraform ignores TF_VAR_* when a tfvars file sets the same variable.
+          TF_VAR_alarm_email: ${{ matrix.env == 'staging' && secrets.ALARM_EMAIL || '' }}
+          TF_VAR_acm_certificate_arn: ${{ matrix.env == 'staging' && vars.ACM_CERTIFICATE_ARN || '' }}
         run: |
           terraform init -input=false -backend-config="bucket=${{ vars.STATE_BUCKET }}"
           terraform validate

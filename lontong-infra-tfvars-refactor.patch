@@ -1,0 +1,140 @@
+diff --git a/.github/workflows/tf-apply-staging.yml b/.github/workflows/tf-apply-staging.yml
+index 073938f..4eb0daa 100644
+--- a/.github/workflows/tf-apply-staging.yml
++++ b/.github/workflows/tf-apply-staging.yml
+@@ -12,7 +12,20 @@ jobs:
+       - uses: hashicorp/setup-terraform@v3
+       - uses: aws-actions/configure-aws-credentials@v4
+         with: { role-to-assume: "${{ vars.TF_APPLY_ROLE_ARN }}", aws-region: ap-southeast-1 }
+-      - working-directory: environments/staging
++      - name: check the inputs that live outside git
++        env:
++          TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
++          TF_VAR_acm_certificate_arn: ${{ vars.ACM_CERTIFICATE_ARN }}
++        run: |
++          missing=0
++          [ -n "$TF_VAR_alarm_email" ] || { echo "::error::GitHub secret ALARM_EMAIL is not set (environment: staging)"; missing=1; }
++          [ -n "$TF_VAR_acm_certificate_arn" ] || { echo "::error::GitHub variable ACM_CERTIFICATE_ARN is not set (environment: staging)"; missing=1; }
++          exit $missing
++      - name: terraform apply
++        working-directory: environments/staging
++        env:
++          TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
++          TF_VAR_acm_certificate_arn: ${{ vars.ACM_CERTIFICATE_ARN }}
+         run: |
+           terraform init -input=false -backend-config="bucket=${{ vars.STATE_BUCKET }}"
+           terraform apply -input=false -auto-approve
+diff --git a/.github/workflows/tf-pr.yml b/.github/workflows/tf-pr.yml
+index 18dba34..4f71620 100644
+--- a/.github/workflows/tf-pr.yml
++++ b/.github/workflows/tf-pr.yml
+@@ -32,7 +32,14 @@ jobs:
+         with:
+           role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}   # read-only role, assumable from pull requests only
+           aws-region: ap-southeast-1
+-      - working-directory: environments/${{ matrix.env }}
++      - name: init, validate, plan
++        working-directory: environments/${{ matrix.env }}
++        env:
++          # staging keeps these two values out of git; production still has its own values in terraform.tfvars.
++          # This job has NO `environment:` on purpose (its AWS role trusts `pull_request` only), so they are read
++          # from REPOSITORY-level secrets/variables here. Terraform ignores TF_VAR_* when a tfvars file sets the same variable.
++          TF_VAR_alarm_email: ${{ matrix.env == 'staging' && secrets.ALARM_EMAIL || '' }}
++          TF_VAR_acm_certificate_arn: ${{ matrix.env == 'staging' && vars.ACM_CERTIFICATE_ARN || '' }}
+         run: |
+           terraform init -input=false -backend-config="bucket=${{ vars.STATE_BUCKET }}"
+           terraform validate
+diff --git a/.gitignore b/.gitignore
+index c68b9a9..5a213bc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,7 +1,22 @@
++# Terraform state, plans, caches (the provider lock file .terraform.lock.hcl IS committed)
+ .terraform/
+ *.tfstate
+ *.tfstate.*
+ *.tfplan
++tfplan
+ crash.log
++crash.*.log
+ .terraform.tfstate.lock.info
++
++# Local-only variable files (personal/secret values). Committed on purpose: terraform.tfvars and *.example templates.
+ *.auto.tfvars
++*.auto.tfvars.json
++secret.tfvars
++secret.*.tfvars
++*.secret.tfvars
++
++# Local overrides
++override.tf
++override.tf.json
++*_override.tf
++*_override.tf.json
+diff --git a/environments/staging/secret.auto.tfvars.example b/environments/staging/secret.auto.tfvars.example
+new file mode 100644
+index 0000000..df2b1c5
+--- /dev/null
++++ b/environments/staging/secret.auto.tfvars.example
+@@ -0,0 +1,5 @@
++# Copy to `secret.auto.tfvars` (git-ignored) and fill in. Terraform loads *.auto.tfvars automatically,
++# after terraform.tfvars. In GitHub Actions the same two values come from ALARM_EMAIL (secret) and
++# ACM_CERTIFICATE_ARN (variable) as TF_VAR_* environment variables instead.
++alarm_email         = "you@example.com"
++acm_certificate_arn = "arn:aws:acm:ap-southeast-1:123456789012:certificate/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+diff --git a/environments/staging/terraform.tfvars b/environments/staging/terraform.tfvars
+index 943fa54..2f50f35 100644
+--- a/environments/staging/terraform.tfvars
++++ b/environments/staging/terraform.tfvars
+@@ -1,12 +1,11 @@
+-env               = "staging"
+-github_app_repo   = "YOUR-GITHUB-USER/lontong-stack" # TODO: replace
+-alarm_email       = "you@example.com"                # TODO: replace
+-tracking_base_url = "https://staging.lontongbandung.online" # TODO: your staging frontend URL
++# Public, non-sensitive values: safe to commit.
++# NOT here (they live outside git, see secret.auto.tfvars.example):
++#   alarm_email, acm_certificate_arn
++env                = "staging"
++github_app_repo    = "kikidoki/lontong-fullstack-project"
++tracking_base_url  = "https://staging.lontongbandung.online"
++custom_domain_name = "api-staging.lontongbandung.online"
+ 
+ # Staging is allowed to be small and cheap.
+ throttle_rate  = 20
+ throttle_burst = 40
+-
+-# API behind Cloudflare. The default execute-api URL is disabled, so both values are required.
+-custom_domain_name  = "api-staging.lontongbandung.online"                                     # TODO: confirm
+-acm_certificate_arn = "arn:aws:acm:ap-southeast-1:ACCOUNT_ID:certificate/REPLACE-ME"   # TODO: ACM cert in ap-southeast-1
+diff --git a/environments/staging/variables.tf b/environments/staging/variables.tf
+index 818b42e..80679da 100644
+--- a/environments/staging/variables.tf
++++ b/environments/staging/variables.tf
+@@ -24,7 +24,14 @@ variable "github_app_repo" {
+ }
+ 
+ variable "alarm_email" {
+-  type = string
++  type        = string
++  sensitive   = true
++  description = "Email for CloudWatch alarms. Not in git: secret.auto.tfvars locally, GitHub secret ALARM_EMAIL in CI."
++
++  validation {
++    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alarm_email))
++    error_message = "alarm_email must be a valid email address (secret.auto.tfvars locally, TF_VAR_alarm_email in CI)."
++  }
+ }
+ 
+ variable "tracking_base_url" {
+@@ -74,5 +81,10 @@ variable "custom_domain_name" {
+ 
+ variable "acm_certificate_arn" {
+   type        = string
+-  description = "ACM certificate for custom_domain_name (ap-southeast-1)"
++  description = "ACM certificate for custom_domain_name (ap-southeast-1). Not in git: secret.auto.tfvars locally, GitHub variable ACM_CERTIFICATE_ARN in CI."
++
++  validation {
++    condition     = can(regex("^arn:aws:acm:ap-southeast-1:[0-9]{12}:certificate/[0-9a-f-]{36}$", var.acm_certificate_arn))
++    error_message = "acm_certificate_arn must be an ACM certificate ARN in ap-southeast-1 (secret.auto.tfvars locally, TF_VAR_acm_certificate_arn in CI)."
++  }
+ }

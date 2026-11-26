@@ -1,7 +1,22 @@
+# Terraform state, plans, caches (the provider lock file .terraform.lock.hcl IS committed)
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfplan
+tfplan
 crash.log
+crash.*.log
 .terraform.tfstate.lock.info
+
+# Local-only variable files (personal/secret values). Committed on purpose: terraform.tfvars and *.example templates.
 *.auto.tfvars
+*.auto.tfvars.json
+secret.tfvars
+secret.*.tfvars
+*.secret.tfvars
+
+# Local overrides
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
